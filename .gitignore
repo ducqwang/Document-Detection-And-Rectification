@@ -1,0 +1,86 @@
+# ============================================================
+# Document Scanner – .gitignore
+# ============================================================
+
+# ── Python ───────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+*.whl
+*.spec
+
+# ── Virtual environments ──────────────────────────────────────
+venv/
+.venv/
+env/
+.env/
+ENV/
+
+# ── Jupyter Notebook checkpoints ─────────────────────────────
+.ipynb_checkpoints/
+*/.ipynb_checkpoints/
+
+# ── Dataset (lưu trên Google Drive, không commit lên git) ─────
+data/raw/all/
+data/raw/train/
+data/raw/val/
+data/raw/test/
+data/processed/
+data/output/
+
+# Giữ lại annotations vì đây là ground truth quan trọng
+# data/annotations/ ← KHÔNG ignore, commit annotations
+
+# ── Results (tái sinh được từ code, quá nặng cho git) ─────────
+results/figures/
+results/logs/
+# Giữ CSV tables để track kết quả thí nghiệm
+# results/tables/ ← KHÔNG ignore
+
+# ── IDE / Editor ─────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ── OS ───────────────────────────────────────────────────────
+desktop.ini
+ehthumbs.db
+
+# ── Logs ─────────────────────────────────────────────────────
+*.log
+*.log.*
+
+# ── Môi trường / secrets ─────────────────────────────────────
+.env
+.env.*
+*.pem
+credentials.json
+token.json
+
+# ── Tesseract / OCR tạm ──────────────────────────────────────
+*.tessdata
+
+# ── File ảnh lớn (không commit ảnh vào git) ──────────────────
+*.jpg
+*.jpeg
+*.png
+*.bmp
+*.tiff
+*.tif
+*.gif
+*.mp4
+*.avi
+*.mov
+
+# Ngoại lệ: ảnh nhỏ trong docs/assets nếu có
+# !docs/assets/*.png

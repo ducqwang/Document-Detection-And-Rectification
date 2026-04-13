@@ -1,0 +1,83 @@
+# ============================================================
+# Document Scanner Pipeline – Default Configuration
+# ============================================================
+# All tunable parameters are here. Experiment scripts override
+# specific keys; the rest fall through to these defaults.
+
+# --- Input / Output ---
+io:
+  max_image_size: 1200          # px – longer side (preserves aspect ratio)
+  output_format: "jpg"          # jpg | png
+  output_quality: 95            # JPEG quality (1-100)
+  save_debug_images: false      # save intermediate steps to data/processed/
+
+# --- Preprocessing ---
+preprocessing:
+  denoise: true
+  denoise_kernel: 5             # Gaussian blur kernel size (must be odd)
+  clahe_before_detect: false    # apply CLAHE before edge detection
+  clahe_clip_limit: 2.0
+  clahe_tile_grid: [8, 8]
+
+# --- Edge Detection (Canny) ---
+edge_detection:
+  method: "canny"               # canny | sobel (sobel for comparison only)
+  canny_auto_threshold: true    # use median-based auto threshold
+  canny_sigma: 0.33             # fraction of median for auto thresholds
+  canny_low: 50                 # used only if auto_threshold=false
+  canny_high: 150               # used only if auto_threshold=false
+  blur_kernel: 5                # Gaussian blur before Canny
+
+# --- Boundary Detection ---
+boundary:
+  method: "contour"             # contour | hough_line | auto (try contour, fallback to hough)
+  min_area_ratio: 0.10          # document must be > 10% of image area
+  max_area_ratio: 0.98          # document must be < 98% of image area
+  approx_epsilon: 0.02          # approxPolyDP epsilon (fraction of arc length)
+  dilate_iterations: 2          # edge dilation before contour search
+
+  # Hough line specific
+  hough_rho: 1                  # distance resolution (px)
+  hough_theta_deg: 1.0          # angle resolution (degrees)
+  hough_threshold: 80           # accumulator threshold
+  hough_min_line_length: 100    # min length of detected line (px)
+  hough_max_line_gap: 10        # max gap within a line (px)
+  hough_angle_tolerance_deg: 15 # tolerance for grouping near-horizontal/vertical lines
+
+# --- Corner Ordering ---
+corner_ordering:
+  method: "sum_diff"            # sum_diff | angle_sort
+  # sum_diff: TL=min(x+y), BR=max(x+y), TR=min(y-x), BL=max(y-x)
+
+# --- Perspective Transform ---
+perspective:
+  output_size_method: "max_sides"  # max_sides | fixed | a4_ratio
+  fixed_width: 794               # used only if output_size_method=fixed (A4 @ 96dpi)
+  fixed_height: 1123             # used only if output_size_method=fixed
+  a4_ratio: 1.4142               # sqrt(2) ≈ A4 width/height ratio
+
+# --- Binarization ---
+binarization:
+  method: "adaptive"            # otsu | adaptive | clahe | none
+  adaptive_block_size: 11       # must be odd, local region size
+  adaptive_c: 2                 # constant subtracted from mean
+  clahe_clip_limit: 3.0
+  clahe_tile_grid: [8, 8]
+
+# --- Enhancement ---
+enhancement:
+  mode: "color"                 # grayscale | color
+  sharpen: true                 # apply unsharp masking after binarization
+  sharpen_strength: 1.5
+
+# --- Evaluation ---
+evaluation:
+  iou_threshold: 0.85           # IoU threshold for "success" in detection rate
+  ocr_lang: "eng"               # tesseract language(s), e.g. "eng+vie"
+  ocr_config: "--psm 6"         # tesseract page segmentation mode
+
+# --- Batch Processing ---
+batch:
+  num_workers: 1                # parallel workers (keep 1 for debugging)
+  skip_existing: false          # skip images already in output folder
+  log_level: "INFO"             # DEBUG | INFO | WARNING | ERROR

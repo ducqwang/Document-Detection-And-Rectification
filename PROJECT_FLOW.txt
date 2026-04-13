@@ -1,0 +1,337 @@
+╔══════════════════════════════════════════════════════════════════════════════╗
+║         DOCUMENT SCANNER – LUỒNG LÀM VIỆC CHO NHÓM (PROJECT FLOW)          ║
+║         Môn: Thị Giác Máy Tính  |  Đề tài số 2                             ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+TỔNG QUAN
+─────────
+Hệ thống tự động chụp ảnh tài liệu (giấy, hóa đơn, form...) bằng điện thoại
+→ phát hiện vùng tài liệu → hiệu chỉnh phối cảnh → tạo bản scan sạch, rõ nét.
+
+Toàn bộ xử lý dùng Classical Computer Vision (OpenCV). KHÔNG dùng YOLO, không
+dùng deep learning detector (nhóm khác đã dùng).
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PHẦN 1 – CẤU TRÚC THƯ MỤC
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+document-scanner-perspective-rectification/
+│
+├── configs/default_config.yaml   ← Tất cả tham số pipeline, chỉnh tại đây
+│
+├── src/                          ← THƯ VIỆN LÕI (không chạy trực tiếp)
+│   ├── preprocessing.py          │  Resize, denoise ảnh
+│   ├── edge_detection.py         │  Canny edge detection (tự động ngưỡng)
+│   ├── contour_detection.py      │  PHƯƠNG PHÁP A: tìm contour lớn nhất
+│   ├── quadrilateral_detection.py│  PHƯƠNG PHÁP B: Hough line → giao điểm
+│   ├── corner_ordering.py        │  Sắp xếp 4 góc: TL→TR→BR→BL
+│   ├── perspective_transform.py  │  warpPerspective (làm phẳng tài liệu)
+│   ├── binarization.py           │  Otsu / Adaptive / CLAHE
+│   ├── enhancement.py            │  Grayscale scan / Color scan
+│   ├── pipeline.py               │  ORCHESTRATOR – gọi tất cả module trên
+│   └── evaluation.py             │  Tính IoU, WER (OCR accuracy), metrics
+│
+├── scripts/                      ← CHẠY LẦN ĐẦU ĐỂ CHUẨN BỊ DỮ LIỆU
+│   ├── download_from_drive.py    │  Tải dataset từ Google Drive về máy
+│   ├── annotate_corners.py       │  Tool click 4 góc → tạo ground truth JSON
+│   ├── batch_process.py          │  Xử lý hàng loạt ảnh + xuất CSV kết quả
+│   └── evaluate_ocr.py           │  Đo OCR accuracy trước/sau scan
+│
+├── experiments/                  ← CHẠY ĐỂ SO SÁNH PHƯƠNG PHÁP (cho báo cáo)
+│   ├── exp1_boundary_detection.py│  So sánh: Contour (A) vs Hough Line (B)
+│   ├── exp2_binarization.py      │  So sánh: Otsu vs Adaptive vs CLAHE
+│   └── exp3_enhancement.py       │  So sánh: Grayscale vs Color scan
+│
+├── notebooks/                    ← MỞ ĐỂ XEM KẾT QUẢ TRỰC QUAN
+│   ├── 01_data_exploration.ipynb │  Phân tích dataset (kích thước, độ sáng...)
+│   ├── 02_pipeline_demo.ipynb    │  Xem từng bước pipeline trên 1 ảnh mẫu
+│   ├── 03_method_comparison.ipynb│  So sánh tất cả phương pháp side-by-side
+│   └── 04_evaluation_results.ipynb│ Bảng số liệu + biểu đồ cho báo cáo
+│
+├── app/demo.py                   ← DEMO cho giảng viên (Streamlit web UI)
+│
+└── data/
+    ├── raw/train|val|test/       ← Ảnh gốc (tải về từ Drive)
+    ├── annotations/              ← JSON ground truth 4 góc (tự tạo bằng tool)
+    └── output/                   ← Ảnh scan đầu ra
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PHẦN 2 – LUỒNG PIPELINE (CỐT LÕI KỸ THUẬT)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Ảnh chụp bằng điện thoại (góc nghiêng, có bóng đổ, nền bàn...)
+│
+▼ BƯỚC 1 – TIỀN XỬ LÝ (preprocessing.py)
+│   • Resize: chiều dài tối đa 1200px, giữ tỉ lệ khung hình
+│   • Gaussian blur nhẹ để giảm nhiễu sensor
+│   • (Tùy chọn) CLAHE để tăng tương phản trước khi phát hiện cạnh
+│
+▼ BƯỚC 2 – PHÁT HIỆN CẠNh (edge_detection.py)
+│   • Chuyển sang Grayscale
+│   • Gaussian blur thêm (kernel 5×5)
+│   • Canny với ngưỡng tự động theo median pixel:
+│       low  = (1 - 0.33) × median
+│       high = (1 + 0.33) × median
+│
+▼ BƯỚC 3 – PHÁT HIỆN RANH GIỚI TÀI LIỆU  ← SO SÁNH 2 PHƯƠNG PHÁP
+│
+│   [PHƯƠNG PHÁP A] contour_detection.py
+│   • Dilate cạnh để nối đứt
+│   • findContours → lọc theo diện tích (10%–98% ảnh)
+│   • approxPolyDP → tìm đa giác 4 cạnh lớn nhất
+│   • Ưu điểm: nhanh, tốt với nền đơn giản
+│   • Nhược điểm: thất bại khi nền nhiều cạnh, tài liệu bị che khuất
+│
+│   [PHƯƠNG PHÁP B] quadrilateral_detection.py
+│   • HoughLinesP → phân loại đường ngang / dọc
+│   • Gom nhóm → chọn 2 đường ngang (trên/dưới) + 2 đường dọc (trái/phải)
+│   • Tính 4 giao điểm → 4 góc tài liệu
+│   • Ưu điểm: mạnh hơn khi tài liệu bị che khuất một phần
+│   • Nhược điểm: chậm hơn, nhạy cảm với false lines
+│
+▼ BƯỚC 4 – SẮP XẾP 4 GÓC (corner_ordering.py)
+│   • Đầu vào: 4 điểm bất kỳ thứ tự
+│   • Phương pháp sum_diff:
+│       TL = min(x+y),  BR = max(x+y)
+│       TR = min(y-x),  BL = max(y-x)
+│   • Đầu ra: [TL, TR, BR, BL] — thứ tự chuẩn cho warpPerspective
+│
+▼ BƯỚC 5 – PERSPECTIVE TRANSFORM (perspective_transform.py)
+│   • Ước tính kích thước output = max(cạnh trên, cạnh dưới) × max(cạnh trái, phải)
+│   • getPerspectiveTransform(4 góc nguồn, 4 góc đích)
+│   • warpPerspective → ảnh đã làm phẳng (top-down view)
+│
+▼ BƯỚC 6 – NHỊ PHÂN HÓA (binarization.py)  ← SO SÁNH 3 PHƯƠNG PHÁP
+│
+│   [OTSU] Ngưỡng toàn cục tối ưu hóa phương sai giữa-lớp
+│   → Tốt khi ánh sáng đều, nền trắng
+│
+│   [ADAPTIVE] Ngưỡng cục bộ theo block 11×11, trung bình Gaussian
+│   → Tốt khi ánh sáng không đều, có bóng đổ (KẾT QUẢ TỐT NHẤT THƯỜNG ĐÂY)
+│
+│   [CLAHE] Cân bằng histogram kênh L (LAB) trước rồi áp Otsu
+│   → Tốt với tài liệu màu, contrast thấp
+│
+▼ BƯỚC 7 – TĂNG CƯỜNG ẢNH (enhancement.py)  ← SO SÁNH 2 MODE
+│
+│   [GRAYSCALE] Ảnh scan đen trắng + unsharp masking
+│   → Giống photocopy, dễ đọc, file nhẹ hơn
+│
+│   [COLOR] White balance + CLAHE + sharpen, giữ màu gốc
+│   → Scan màu tự nhiên, phù hợp tài liệu có hình/biểu đồ
+│
+▼ ĐẦU RA: Ảnh scan sạch, rõ nét
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PHẦN 3 – PHÂN CÔNG CÔNG VIỆC (GỢI Ý)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Nhóm tối đa 3 người — gợi ý phân công theo mảng:
+
+THÀNH VIÊN 1 – Thu thập dữ liệu & Đánh giá
+  • Chụp 150-200 ảnh đủ điều kiện (xem mục "Dataset" bên dưới)
+  • Chạy: python scripts/download_from_drive.py   (sau khi upload lên Drive)
+  • Chạy: python scripts/annotate_corners.py       (chú thích 30 ảnh test)
+  • Chạy: python scripts/evaluate_ocr.py           (đo OCR accuracy)
+  • Viết phần báo cáo: Mô tả dữ liệu, phương pháp đánh giá
+
+THÀNH VIÊN 2 – Phương pháp Boundary Detection & Pipeline
+  • Hiểu và có thể giải thích: contour_detection.py, quadrilateral_detection.py
+  • Chạy: python experiments/exp1_boundary_detection.py
+  • Phân tích failure cases (ảnh nào detect thất bại, tại sao)
+  • Viết phần báo cáo: Lý thuyết Canny, Hough, Contour; kết quả Exp 1
+
+THÀNH VIÊN 3 – Binarization, Enhancement & Demo
+  • Hiểu và có thể giải thích: binarization.py, enhancement.py
+  • Chạy: python experiments/exp2_binarization.py
+  • Chạy: python experiments/exp3_enhancement.py
+  • Chạy demo: streamlit run app/demo.py
+  • Viết phần báo cáo: Lý thuyết Otsu/Adaptive/CLAHE; kết quả Exp 2+3
+  • Chuẩn bị slide demo
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PHẦN 4 – CHECKLIST LÀM THEO TUẦN TỰ
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+GIAI ĐOẠN 1 – Cài đặt & Dữ liệu
+  [ ] pip install -r requirements.txt
+  [ ] Cài Tesseract OCR (Windows: tải installer, thêm vào PATH)
+  [ ] Chụp / thu thập 150-200 ảnh, upload lên Google Drive
+  [ ] python scripts/download_from_drive.py
+  [ ] Kiểm tra data/raw/train|val|test/ đã có ảnh chưa
+  [ ] python scripts/annotate_corners.py   (chú thích 30 ảnh test)
+
+GIAI ĐOẠN 2 – Chạy thử pipeline
+  [ ] Mở notebooks/02_pipeline_demo.ipynb, chạy từng cell
+  [ ] Xem ảnh từng bước, kiểm tra pipeline hoạt động đúng chưa
+  [ ] Điều chỉnh tham số trong configs/default_config.yaml nếu cần
+
+GIAI ĐOẠN 3 – Chạy thí nghiệm so sánh
+  [ ] python experiments/exp1_boundary_detection.py
+  [ ] python experiments/exp2_binarization.py
+  [ ] python experiments/exp3_enhancement.py
+  [ ] python scripts/batch_process.py (toàn bộ tập test)
+  [ ] python scripts/evaluate_ocr.py
+
+GIAI ĐOẠN 4 – Phân tích kết quả
+  [ ] Mở notebooks/04_evaluation_results.ipynb
+  [ ] Xem bảng so sánh, biểu đồ IoU
+  [ ] Tìm failure cases: ảnh nào thất bại, tại sao
+  [ ] Chụp ảnh một số kết quả tốt/xấu để minh hoạ trong báo cáo
+
+GIAI ĐOẠN 5 – Báo cáo & Nộp
+  [ ] Viết báo cáo theo template trong PDF đề bài
+  [ ] Chạy demo: streamlit run app/demo.py, ghi video demo
+  [ ] Đẩy code lên GitHub / Kaggle / Drive (xem yêu cầu nộp bài)
+  [ ] Chuẩn bị slide thuyết trình
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PHẦN 5 – HƯỚNG DẪN THU THẬP DỮ LIỆU
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Mục tiêu: 150-200 ảnh đủ đa dạng, chia ~ 70/15/15 train/val/test.
+
+LOẠI TÀI LIỆU (đa dạng):
+  • Giấy A4 (bài in, hợp đồng, form)
+  • Sổ tay, trang vở
+  • Hóa đơn, receipt
+  • Sách (trang mở)
+  • Giấy A5, danh thiếp
+
+NỀN (đa dạng):
+  • Bàn gỗ nâu          ← phổ biến, cần có
+  • Bàn trắng / sáng    ← dễ nhất
+  • Thảm, sàn gạch      ← khó hơn
+  • Nền tối              ← khó
+
+ÁNH SÁNG (đa dạng):
+  • Ánh sáng tự nhiên ban ngày (cửa sổ)
+  • Đèn phòng (ánh vàng)
+  • Hỗn hợp (một bên sáng, một bên tối) ← quan trọng
+  • Có bóng tay / bóng đổ               ← test case khó
+
+GÓC NGHIÊNG (đa dạng):
+  • Gần thẳng (0-15°)   ← ~30% ảnh
+  • Nghiêng vừa (15-45°)← ~50% ảnh
+  • Nghiêng nhiều (45-60°)← ~20% ảnh
+
+GHI CHÚ QUAN TRỌNG:
+  • Đặt tên file rõ ràng, VD: doc_wooden_natural_30deg_001.jpg
+  • KHÔNG chụp tài liệu có thông tin cá nhân nhạy cảm
+  • Ảnh phải thấy rõ 4 góc của tài liệu (không bị cắt)
+  • Độ phân giải tối thiểu 1000px cạnh dài
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PHẦN 6 – CÁC METRIC ĐÁNH GIÁ (dùng trong báo cáo)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+1. DETECTION RATE
+   = số ảnh phát hiện được 4 góc / tổng số ảnh test
+   Báo cáo riêng cho Method A và Method B.
+
+2. CORNER IoU (Intersection-over-Union)
+   = diện tích giao nhau / diện tích hợp nhất của 2 tứ giác
+   (predicted quad vs ground-truth quad)
+   Phạm vi [0, 1] — càng cao càng tốt.
+   Ngưỡng "thành công": IoU ≥ 0.85
+
+3. OCR ACCURACY (Word Error Rate)
+   WER = (Substitutions + Deletions + Insertions) / Total reference words
+   Đo trên ảnh gốc vs ảnh scan để chứng minh scan cải thiện khả năng đọc.
+   WER thấp = OCR chính xác hơn.
+
+4. RUNTIME (ms/ảnh)
+   Đo từng bước pipeline và tổng thời gian.
+   Báo cáo min/max/mean trên tập test.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PHẦN 7 – CÁC THAM SỐ QUAN TRỌNG CÓ THỂ CHỈNH
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+File: configs/default_config.yaml
+
+Nếu contour detect không tốt, thử chỉnh:
+  boundary.approx_epsilon: 0.02 → 0.03   (approxPolyDP linh hoạt hơn)
+  boundary.min_area_ratio: 0.10 → 0.05   (chấp nhận tài liệu nhỏ hơn)
+  boundary.dilate_iterations: 2 → 3      (dilate nhiều hơn nối cạnh đứt)
+
+Nếu Hough detect quá nhiều false lines:
+  boundary.hough_threshold: 80 → 120     (yêu cầu line dài hơn mới nhận)
+  boundary.hough_min_line_length: 100 → 150
+
+Nếu binarization quá tối/sáng:
+  binarization.adaptive_block_size: 11 → 21  (block lớn hơn)
+  binarization.adaptive_c: 2 → 5             (ngưỡng nghiêm hơn)
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PHẦN 8 – CẤU TRÚC BÁO CÁO (theo template của đề bài)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Trang bìa: Tên đề tài, thành viên, lớp, giảng viên
+
+Abstract (~200 từ):
+  Đề bài: scanner tài liệu tự động
+  Dataset: tự thu thập X ảnh
+  Phương pháp: 2 boundary methods, 3 binarization methods
+  Kết quả: Detection Rate X%, Mean IoU X.XX, OCR WER giảm X%
+
+Chương 1 – Lý thuyết & Phương pháp:
+  1.1 Pipeline tổng quát (diagram)
+  1.2 Phương pháp A: Canny + Contour (giải thích thuật toán)
+  1.3 Phương pháp B: Hough Line Quadrilateral (giải thích thuật toán)
+  1.4 Perspective Transform (công thức homography)
+  1.5 Binarization: Otsu vs Adaptive vs CLAHE (công thức, so sánh lý thuyết)
+  1.6 Enhancement modes
+  1.7 Metric đánh giá (Corner IoU, WER, Detection Rate)
+
+Chương 2 – Dữ liệu:
+  2.1 Mô tả dataset (nguồn, số lượng, điều kiện chụp)
+  2.2 Chia tập train/val/test
+  2.3 Annotation ground truth
+  2.4 Phân tích sơ bộ dataset (phân bố, histogram)
+
+Chương 3 – Thí nghiệm & Kết quả:
+  3.1 Exp 1: Boundary Detection (bảng, biểu đồ IoU, ví dụ ảnh)
+  3.2 Exp 2: Binarization (bảng contrast score, ví dụ ảnh panel)
+  3.3 Exp 3: Enhancement (bảng, ví dụ ảnh)
+  3.4 Đánh giá OCR (bảng WER trước/sau)
+  3.5 Phân tích failure cases (ảnh thất bại, giải thích nguyên nhân)
+  3.6 Thảo luận: phương pháp nào tốt nhất trong điều kiện nào
+
+Kết luận:
+  Tóm tắt đạt được, hạn chế, hướng cải thiện
+
+Tài liệu tham khảo:
+  - OpenCV documentation
+  - Canny (1986), A Computational Approach to Edge Detection
+  - Otsu (1979), A Threshold Selection Method
+  - Hough (1962), Method and means for recognizing complex patterns
+
+Phụ lục:
+  Cấu trúc thư mục source code
+  Hướng dẫn chạy (link README.md)
+  Một số ảnh kết quả bổ sung
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+LIÊN HỆ & TÀI NGUYÊN
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Google Drive dataset:
+  https://drive.google.com/drive/folders/1wV1dtxfY7BT89JnTgSiHK97ePn66y_Sy
+
+Tài liệu kỹ thuật:
+  OpenCV docs  : https://docs.opencv.org/
+  Tesseract OCR: https://github.com/tesseract-ocr/tesseract
+
+Public datasets (để so sánh / stress test):
+  Doc3D        : https://github.com/cvlab-stonybrook/doc3D-dataset
+  SmartDoc     : ICDAR SmartDoc challenge dataset
